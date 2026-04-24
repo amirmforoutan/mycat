@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KitchenDraw Catalog Manager</title>
+  <style>
+    :root { font-family: Arial, sans-serif; color: #1f2937; background: #f3f4f6; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 18px; box-shadow: 0 10px 25px rgba(0,0,0,.04); margin-bottom: 16px; }
+    h1 { margin: 0 0 8px; font-size: 26px; }
+    p { margin: 0 0 12px; color: #4b5563; }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(160px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 5px; }
+    input { width: 100%; padding: 10px 11px; border: 1px solid #d1d5db; border-radius: 10px; font-size: 14px; }
+    .toolbar { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 14px; }
+    .search { max-width: 360px; }
+    button { border: 0; border-radius: 10px; padding: 9px 12px; cursor: pointer; font-weight: 700; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .request { background: #2563eb; color: white; }
+    .download { background: #059669; color: white; }
+    .clear { background: #e5e7eb; color: #111827; }
+    table { width: 100%; border-collapse: collapse; background: white; overflow: hidden; border-radius: 14px; }
+    th, td { padding: 12px; border-bottom: 1px solid #e5e7eb; text-align: left; font-size: 14px; vertical-align: middle; }
+    th { background: #f9fafb; font-size: 13px; color: #374151; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .badge { display: inline-flex; padding: 5px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .not-started { background: #f3f4f6; color: #374151; }
+    .requested { background: #dbeafe; color: #1d4ed8; }
+    .downloaded { background: #d1fae5; color: #047857; }
+    .error { background: #fee2e2; color: #b91c1c; }
+    .small { color: #6b7280; font-size: 12px; }
+    .message { min-height: 24px; margin-top: 10px; font-weight: 700; }
+    @media (max-width: 850px) { .grid { grid-template-columns: 1fr; } body { padding: 12px; } table { display: block; overflow-x: auto; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="card">
+      <h1>KitchenDraw Catalog Manager</h1>
+      <p>برای هر کاتالوگ می‌توانی Request بزنی و بعد همان کاتالوگ را Download کنی. وضعیت‌ها داخل مرورگر ذخیره می‌شوند.</p>
+      <div class="grid">
+        <div>
+          <label>User ID</label>
+          <input id="userId" placeholder="مثلا 12345" />
+        </div>
+        <div>
+          <label>Email</label>
+          <input id="email" placeholder="customer@example.com" />
+        </div>
+        <div>
+          <label>Password / MDP</label>
+          <input id="password" type="password" placeholder="KitchenDraw password" />
+        </div>
+        <div>
+          <label>Site Code</label>
+          <input id="sitecode" placeholder="برای دانلود لازم است" />
+        </div>
+      </div>
+      <div class="toolbar">
+        <input class="search" id="search" placeholder="Search catalog..." />
+        <button class="clear" id="clearStatus">Clear saved statuses</button>
+      </div>
+      <div id="message" class="message"></div>
+    </section>
+
+    <section class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Catalog</th>
+            <th>Catalog ID</th>
+            <th>Pack ID</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="catalogRows"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <script>
+    const statusKey = 'kd_catalog_status_v1';
+    const inputKey = 'kd_catalog_inputs_v1';
+    let catalogs = [];
+    let statuses = JSON.parse(localStorage.getItem(statusKey) || '{}');
+
+    const $ = (id) => document.getElementById(id);
+
+    function saveStatuses() {
+      localStorage.setItem(statusKey, JSON.stringify(statuses));
+    }
+
+    function saveInputs() {
+      const data = {
+        userId: $('userId').value,
+        email: $('email').value,
+        sitecode: $('sitecode').value
+      };
+      localStorage.setItem(inputKey, JSON.stringify(data));
+    }
+
+    function loadInputs() {
+      const data = JSON.parse(localStorage.getItem(inputKey) || '{}');
+      $('userId').value = data.userId || '';
+      $('email').value = data.email || '';
+      $('sitecode').value = data.sitecode || '';
+    }
+
+    function setMessage(text, type = '') {
+      const el = $('message');
+      el.textContent = text;
+      el.style.color = type === 'error' ? '#b91c1c' : type === 'ok' ? '#047857' : '#374151';
+    }
+
+    function getStatus(packId) {
+      return statuses[packId]?.status || 'not-started';
+    }
+
+    function statusLabel(status) {
+      if (status === 'requested') return 'Requested';
+      if (status === 'downloaded') return 'Downloaded';
+      if (status === 'error') return 'Error';
+      return 'Not started';
+    }
+
+    function render() {
+      const query = $('search').value.trim().toLowerCase();
+      const rows = catalogs.filter(c => !query || c.name.toLowerCase().includes(query) || String(c.catalogId).includes(query) || String(c.packId).includes(query));
+      $('catalogRows').innerHTML = rows.map((c) => {
+        const st = getStatus(c.packId);
+        return `
+          <tr>
+            <td><strong>${escapeHtml(c.name)}</strong><div class="small">Last action: ${escapeHtml(statuses[c.packId]?.time || '-')}</div></td>
+            <td>${c.catalogId}</td>
+            <td>${c.packId}</td>
+            <td><span class="badge ${st}">${statusLabel(st)}</span></td>
+            <td>
+              <div class="actions">
+                <button class="request" data-action="request" data-packid="${c.packId}" data-catalogid="${c.catalogId}">Request</button>
+                <button class="download" data-action="download" data-packid="${c.packId}">Download</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('');
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[ch]));
+    }
+
+    async function loadCatalogs() {
+      const res = await fetch('/api/catalog/list');
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'Could not load catalogs.');
+      catalogs = data.catalogs;
+      render();
+    }
+
+    async function requestCatalog(catalogId, packId, button) {
+      const userId = $('userId').value.trim();
+      const email = $('email').value.trim();
+      const password = $('password').value;
+      if (!userId || !email) return setMessage('User ID و Email برای Request لازم است.', 'error');
+      saveInputs();
+      button.disabled = true;
+      setMessage(`Requesting pack ${packId}...`);
+      try {
+        const res = await fetch('/api/catalog/request', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ userId, email, password, catalogId, packId })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Request failed.');
+        statuses[packId] = { status: 'requested', time: new Date().toLocaleString() };
+        saveStatuses();
+        render();
+        setMessage(`Catalog ${packId} requested successfully.`, 'ok');
+      } catch (err) {
+        statuses[packId] = { status: 'error', time: new Date().toLocaleString(), error: err.message };
+        saveStatuses();
+        render();
+        setMessage(err.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function downloadCatalog(packId, button) {
+      const email = $('email').value.trim();
+      const password = $('password').value;
+      const sitecode = $('sitecode').value.trim();
+      if (!email || !password || !sitecode) return setMessage('Email، Password/MDP و Site Code برای Download لازم است.', 'error');
+      saveInputs();
+      button.disabled = true;
+      setMessage(`Downloading pack ${packId}...`);
+      try {
+        const res = await fetch('/api/catalog/download', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ packid: packId, sitecode, email, mdp: password })
+        });
+        if (!res.ok) {
+          let message = 'Download failed.';
+          try { const data = await res.json(); message = data.error || message; } catch (_) {}
+          throw new Error(message);
+        }
+        const blob = await res.blob();
+        const disposition = res.headers.get('content-disposition') || '';
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        const filename = match ? match[1] : `catalog-${packId}.PAC`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        statuses[packId] = { status: 'downloaded', time: new Date().toLocaleString() };
+        saveStatuses();
+        render();
+        setMessage(`Catalog ${packId} downloaded.`, 'ok');
+      } catch (err) {
+        statuses[packId] = { status: 'error', time: new Date().toLocaleString(), error: err.message };
+        saveStatuses();
+        render();
+        setMessage(err.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    document.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      const action = button.dataset.action;
+      const packId = Number(button.dataset.packid);
+      const catalogId = Number(button.dataset.catalogid);
+      if (action === 'request') requestCatalog(catalogId, packId, button);
+      if (action === 'download') downloadCatalog(packId, button);
+    });
+
+    $('search').addEventListener('input', render);
+    ['userId', 'email', 'sitecode'].forEach(id => $(id).addEventListener('input', saveInputs));
+    $('clearStatus').addEventListener('click', () => {
+      statuses = {};
+      saveStatuses();
+      render();
+      setMessage('Saved statuses cleared.', 'ok');
+    });
+
+    loadInputs();
+    loadCatalogs().catch(err => setMessage(err.message, 'error'));
+  </script>
+</body>
+</html>
