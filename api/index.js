@@ -140,6 +140,32 @@ function parsePartnerRows(xml) {
   return rows;
 }
 
+
+function rowKey(row) {
+  return `${row.id}::${row.cells[0] || ''}`;
+}
+
+async function loadPartnerRows(packId, partnerId, partnerPassword) {
+  const listUrl = new URL('http://www.kitchendraw.com/partnersCpackrequests_Load.asp');
+  listUrl.searchParams.set('id', String(packId));
+  listUrl.searchParams.set('partid', partnerId);
+  listUrl.searchParams.set('password', partnerPassword);
+  const listResponse = await fetchWithRetry(listUrl.toString(), {}, 4, 30000);
+  const xml = await listResponse.text();
+  return parsePartnerRows(xml);
+}
+
+async function loadPartnerRowsUntilChanged(packId, partnerId, partnerPassword, beforeKeys, maxChecks = 5) {
+  let lastRows = [];
+  for (let i = 0; i < maxChecks; i++) {
+    lastRows = await loadPartnerRows(packId, partnerId, partnerPassword);
+    const newRows = lastRows.filter((row) => !beforeKeys.has(rowKey(row)));
+    if (newRows.length > 0) return { rows: lastRows, newRows };
+    await new Promise((resolve) => setTimeout(resolve, 1000 * (i + 1)));
+  }
+  return { rows: lastRows, newRows: [] };
+}
+
 function formatDateYYYYMMDD(date = new Date()) {
   const yyyy = date.getFullYear();
   const mm = String(date.getMonth() + 1).padStart(2, '0');
@@ -184,8 +210,15 @@ app.post('/api/catalog/request', async (req, res) => {
     const partnerPassword = String(body.partnerPassword || process.env.KD_PARTNER_PASSWORD || 'MSY638');
 
     if (!userId) return jsonError(res, 'userId is required.');
-    if (!email) return jsonError(res, 'email is required because the partner request row is matched by email.');
     if (!packId) return jsonError(res, 'Provide either packId directly or a valid catalogId from the catalog list.');
+
+    // Reliable activation strategy:
+    // 1) Read existing partner rows before creating the request.
+    // 2) Submit the request for this userId + packId.
+    // 3) Poll the partner list and activate the newly-created row.
+    // 4) Only fall back to email matching when no new row appears.
+    const rowsBefore = await loadPartnerRows(packId, partnerId, partnerPassword);
+    const beforeKeys = new Set(rowsBefore.map(rowKey));
 
     const requestPayload = new URLSearchParams({
       p: password,
@@ -201,31 +234,49 @@ app.post('/api/catalog/request', async (req, res) => {
     }, 4, 20000);
     await requestResponse.text();
 
-    const listUrl = new URL('http://www.kitchendraw.com/partnersCpackrequests_Load.asp');
-    listUrl.searchParams.set('id', String(packId));
-    listUrl.searchParams.set('partid', partnerId);
-    listUrl.searchParams.set('password', partnerPassword);
+    const { rows, newRows } = await loadPartnerRowsUntilChanged(packId, partnerId, partnerPassword, beforeKeys, 5);
 
-    const listResponse = await fetchWithRetry(listUrl.toString(), {}, 4, 30000);
-    const xml = await listResponse.text();
-    const rows = parsePartnerRows(xml);
-    const matchedRow = rows.find((row) => (row.cells[1] || '').trim().toLowerCase() === email);
+    const normalizedEmail = email.trim().toLowerCase();
+    let matchedRow = null;
+    let matchMethod = null;
+
+    if (newRows.length === 1) {
+      matchedRow = newRows[0];
+      matchMethod = 'new-row-diff';
+    } else if (newRows.length > 1 && normalizedEmail) {
+      matchedRow = newRows.find((row) => (row.cells[1] || '').trim().toLowerCase() === normalizedEmail) || null;
+      matchMethod = matchedRow ? 'new-row-diff-plus-email' : null;
+    } else if (newRows.length > 1) {
+      return jsonError(res, 'Request was sent, but multiple new partner rows appeared. Provide email to disambiguate.', 409, {
+        packId,
+        newRowsFound: newRows.length,
+        newRowsPreview: newRows.slice(0, 5).map((row) => ({ id: row.id, cells: row.cells.slice(0, 3) }))
+      });
+    }
+
+    if (!matchedRow && normalizedEmail) {
+      matchedRow = rows.find((row) => (row.cells[1] || '').trim().toLowerCase() === normalizedEmail) || null;
+      matchMethod = matchedRow ? 'fallback-email' : null;
+    }
 
     if (!matchedRow) {
-      return jsonError(res, 'Catalog request was sent, but matching partner row was not found for this email.', 404, {
+      return jsonError(res, 'Request was sent, but no activatable partner row could be identified.', 404, {
         packId,
-        email,
-        rowsFound: rows.length
+        email: normalizedEmail || null,
+        rowsBefore: rowsBefore.length,
+        rowsAfter: rows.length,
+        newRowsFound: newRows.length
       });
     }
 
     const c0Ident = matchedRow.cells[0];
-    if (!c0Ident) return jsonError(res, 'Matching row found, but c0 ident is empty.', 502);
+    const c1Email = (matchedRow.cells[1] || normalizedEmail || '').trim().toLowerCase();
+    if (!c0Ident) return jsonError(res, 'Matching row found, but c0 ident is empty.', 502, { matchMethod });
 
     const activateUrl = new URL('http://www.kitchendraw.com/partnersCpackrequests_DP.asp');
     activateUrl.searchParams.set('gr_id', matchedRow.id);
     activateUrl.searchParams.set('c0', c0Ident);
-    activateUrl.searchParams.set('c1', email);
+    activateUrl.searchParams.set('c1', c1Email);
     activateUrl.searchParams.set('c2', String(body.days || '86'));
     activateUrl.searchParams.set('c3', String(body.fullDate || '2019/08/11 18:01:26'));
     activateUrl.searchParams.set('c4', String(body.type || '2'));
@@ -241,7 +292,8 @@ app.post('/api/catalog/request', async (req, res) => {
       packId,
       catalogId: catalogId || null,
       userId,
-      email,
+      email: c1Email,
+      matchMethod,
       grId: matchedRow.id,
       c0: c0Ident,
       activateHttpStatus: activateResponse.status,

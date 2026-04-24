@@ -17,7 +17,7 @@ package.json          Node dependencies and scripts
 Returns the catalog list.
 
 ### POST `/api/catalog/request`
-Sends and activates a catalog request.
+Sends and activates a catalog request. It first compares partner rows before/after the request and activates the newly-created row; email is only used as a fallback/disambiguation.
 
 Body:
 
